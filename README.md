@@ -302,7 +302,7 @@ questions mix with correctly answered ones, so no single threshold separates the
 ### 5.4 Automatic checks
 
 To see how useful the warnings are, I compared them with the manual ratings of all three runs.
-The number check flags 11 of the 29 answers rated unfaithful and only 1 of the 29 rated
+The number check flags 9 of the 29 answers rated unfaithful and only 1 of the 29 rated
 faithful. When it warns, the warning is usually justified, but it finds only about a third of
 the problems. It cannot see claims made in words ("three times as often"), and it accepts a
 correct number that is used in the wrong context. The warning about sentences without a citation

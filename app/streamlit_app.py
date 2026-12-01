@@ -58,8 +58,10 @@ def show_checks(result: dict, question: str) -> None:
     if NO_ANSWER in answer and answer != NO_ANSWER:
         st.info("Die Antwort enthält Text und zugleich den Hinweis, dass die Quellen die Frage "
                 "nicht beantworten. Bitte die Quellen prüfen.")
-    # Numbers that are not in the cited sources: the most common invented detail
-    for p in unsupported_numbers(answer, {s["n"]: s["text"] for s in sources}, question):
+    # Numbers that are not in the cited sources: the most common invented detail.
+    # The speech dates are passed too, because the model sees them in the source headers.
+    for p in unsupported_numbers(answer, {s["n"]: s["text"] for s in sources}, question,
+                                 speech_dates={s["n"]: s["date"] for s in sources}):
         where = (f"steht in Quelle {', '.join(f'[{n}]' for n in p['found_in'])}, nicht in der zitierten"
                  if p["found_in"] else "steht in keiner Quelle")
         st.warning(f"Zahl **{p['number']}** {where}: „{p['sentence']}“")
