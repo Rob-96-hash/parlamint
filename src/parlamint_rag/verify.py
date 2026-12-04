@@ -61,6 +61,30 @@ def uncited_sentences(answer: str, no_answer: str = "") -> list[str]:
             if not CITATION_RE.search(s) and not (no_answer and no_answer in s)]
 
 
+def trim_trailing_uncited(answer: str, keep_marker: str = "") -> tuple[str, list[str]]:
+    """Remove the uncited sentences after the last sentence that has a citation.
+
+    The small model often closes a cited answer with an uncited summary or explanation,
+    and in the evaluation such closing sentences held invented details (q15, q18).
+    Uncited sentences before or between cited ones are kept, because there they often
+    carry the answer itself (q01). Sentences containing `keep_marker` (the no-answer
+    phrase) are kept as well: removing them would turn a cautious answer into a confident
+    one (q02). Returns (trimmed answer, removed sentences). An answer without any citation
+    is returned unchanged; the app warns about it separately.
+    """
+    sentences = split_sentences(answer)
+    cited = [i for i, s in enumerate(sentences) if CITATION_RE.search(s)]
+    if not cited:
+        return answer, []
+    head, tail = sentences[: cited[-1] + 1], sentences[cited[-1] + 1:]
+    # In the tail, keep only no-answer sentences
+    kept = [s for s in tail if keep_marker and keep_marker in s]
+    removed = [s for s in tail if not (keep_marker and keep_marker in s)]
+    if not removed:
+        return answer, []
+    return " ".join(head + kept), removed
+
+
 def iso_date(match: re.Match) -> str:
     """The date of a DATE_RE match as YYYY-MM-DD, whichever of the three forms it has."""
     g = match.groups()

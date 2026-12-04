@@ -55,6 +55,15 @@ _threshold = os.environ.get("RELEVANCE_THRESHOLD", "0.0")
 RELEVANCE_THRESHOLD = float(_threshold) if _threshold else None
 # Fixed sentence for "the sources do not answer this"; also used to measure abstention
 NO_ANSWER = "Dazu finde ich in den Quellen keine Antwort."
+# Part of every abstention, also of paraphrased ones ("..., finde ich in den Quellen keine
+# Antwort"): used to measure abstention, and such sentences are never trimmed away
+ABSTENTION_MARKER = "in den Quellen keine Antwort"
+
+# Self-query filters: detect speaker and party in the question (see query.py). "" = off
+AUTO_FILTERS = os.environ.get("AUTO_FILTERS", "1") != ""
+# Remove uncited sentences after the last cited one (see verify.trim_trailing_uncited).
+# "" = off. Measured on the rated reranker answers (eval/results/*_trim.csv).
+TRIM_UNCITED = os.environ.get("TRIM_UNCITED", "1") != ""
 
 # Evaluation
 EVAL_DIR = ROOT / "eval"

@@ -73,6 +73,8 @@ with st.sidebar:
     st.header("Filter")
     party = st.selectbox("Partei", ["alle", *PARTIES])
     year = st.selectbox("Jahr", ["alle", *config.YEARS])
+    # Self-query: speaker and party from the question text; a party chosen above wins
+    auto_filters = st.checkbox("Person und Partei aus der Frage erkennen", value=config.AUTO_FILTERS)
     # More sources = more context for the model, but a longer prompt (4,096 token window)
     k = st.slider("Anzahl Quellen", min_value=3, max_value=6, value=config.TOP_K)
     st.divider()
@@ -98,9 +100,20 @@ if not submitted or not question.strip():
     st.stop()
 
 rag = get_rag()
+detected = rag.detect(question) if auto_filters else {"speakers": [], "party": None}
+# A party chosen in the sidebar wins over the detected one
+filters = {"party": detected["party"] if party == "alle" else party,
+           "year": None if year == "alle" else year,
+           "speakers": detected["speakers"]}
+# Show the detected filters, so a wrong detection is visible and can be switched off
+found = [f"Person: {', '.join(detected['speakers'])}"] if detected["speakers"] else []
+found += [f"Partei: {detected['party']}"] if detected["party"] and party == "alle" else []
+if found:
+    st.caption("Aus der Frage erkannt: " + " · ".join(found)
+               + " (abschaltbar in der Seitenleiste)")
+
 with st.spinner("Suche passende Redeabschnitte …"):
-    hits = rag.retrieve(question, k=k, party=None if party == "alle" else party,
-                        year=None if year == "alle" else year)
+    hits = rag.retrieve(question, k=k, **filters)
 if not hits:
     st.warning(NO_ANSWER + " (Keine Rede passt zu den Filtern.)")
     st.stop()
@@ -122,6 +135,11 @@ with answer_slot.container():
 with answer_slot.container():
     st.subheader("Antwort")
     st.markdown(result["answer"])
+    # Uncited closing sentences were removed; show them, so nothing disappears unseen
+    if result.get("removed"):
+        with st.expander(f"{len(result['removed'])} Schlusssatz/-sätze ohne Quellenangabe entfernt"):
+            for sentence in result["removed"]:
+                st.write(f"„{sentence}“")
     show_checks(result, question)
     stats = result.get("stats")
     if stats:

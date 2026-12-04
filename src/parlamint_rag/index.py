@@ -1,8 +1,12 @@
 """Load chunk embeddings into Qdrant and check search with filters.
 
 Run with:  python -m parlamint_rag.index      (Qdrant must be running on QDRANT_URL)
+           python -m parlamint_rag.index --speaker-index
+                                              (only add the speaker index to an existing
+                                               collection, no new upload)
 """
 
+import argparse
 import uuid
 
 import numpy as np
@@ -41,6 +45,20 @@ def create_collection(client: QdrantClient, dim: int) -> None:
     # Payload indexes make filtered search fast, like an index on a SQL column
     client.create_payload_index(config.COLLECTION, "party", models.PayloadSchemaType.KEYWORD)
     client.create_payload_index(config.COLLECTION, "year", models.PayloadSchemaType.INTEGER)
+    add_speaker_index(client)
+
+
+def add_speaker_index(client: QdrantClient) -> None:
+    """Payload index on the speaker name: needed for speaker filters and for listing all
+    speaker names (facet). Can be added to an existing collection without a new upload."""
+    client.create_payload_index(config.COLLECTION, "speaker", models.PayloadSchemaType.KEYWORD)
+
+
+def speaker_names(client: QdrantClient) -> list[str]:
+    """All speaker names in the collection, read from the speaker index (facet)."""
+    # limit above the ~330 speakers of 2018-2022; exact=True counts instead of estimating
+    response = client.facet(config.COLLECTION, "speaker", limit=2000, exact=True)
+    return sorted(hit.value for hit in response.hits)
 
 
 def to_payloads(df: pd.DataFrame) -> list[dict]:
@@ -62,23 +80,28 @@ def upload(client: QdrantClient, df: pd.DataFrame, vectors: np.ndarray, batch_si
     client.upload_points(config.COLLECTION, points=points, batch_size=batch_size)
 
 
-def build_filter(party: str | None = None, year: int | None = None) -> models.Filter | None:
-    """Qdrant filter for party and/or year; None if neither is given."""
+def build_filter(party: str | None = None, year: int | None = None,
+                 speakers: list[str] | None = None) -> models.Filter | None:
+    """Qdrant filter for party, year and/or speakers; None if none is given.
+    All given conditions must hold; several speakers mean "any of them"."""
     must = []
     if party:
         must.append(models.FieldCondition(key="party", match=models.MatchValue(value=party)))
     if year:
         must.append(models.FieldCondition(key="year", match=models.MatchValue(value=year)))
+    if speakers:
+        must.append(models.FieldCondition(key="speaker", match=models.MatchAny(any=speakers)))
     return models.Filter(must=must) if must else None
 
 
 def search(client: QdrantClient, query_vector: np.ndarray, k: int = 5,
-           party: str | None = None, year: int | None = None) -> list[models.ScoredPoint]:
+           party: str | None = None, year: int | None = None,
+           speakers: list[str] | None = None) -> list[models.ScoredPoint]:
     """The k chunks most similar to the query vector (cosine), optionally filtered."""
     return client.query_points(
         config.COLLECTION,
         query=query_vector,
-        query_filter=build_filter(party, year),
+        query_filter=build_filter(party, year, speakers),
         limit=k,
     ).points
 
@@ -104,9 +127,20 @@ def sanity_check(client: QdrantClient, df: pd.DataFrame, vectors: np.ndarray) ->
 
 
 def main() -> None:
-    """Create the collection, upload all embeddings and run the sanity checks."""
-    df, vectors = load_embeddings()
+    """Create the collection, upload all embeddings and run the sanity checks
+    (or, with --speaker-index, only add the speaker index)."""
+    parser = argparse.ArgumentParser(description="Load the chunk embeddings into Qdrant.")
+    parser.add_argument("--speaker-index", action="store_true",
+                        help="only add the payload index on speaker to the existing collection")
+    args = parser.parse_args()
     client = QdrantClient(url=config.QDRANT_URL, timeout=60)
+
+    if args.speaker_index:
+        add_speaker_index(client)
+        print(f"[index] speaker index added: {len(speaker_names(client))} speakers")
+        return
+
+    df, vectors = load_embeddings()
     print(f"[index] {len(df)} chunks -> {config.QDRANT_URL}, collection '{config.COLLECTION}'")
     create_collection(client, vectors.shape[1])
     upload(client, df, vectors)

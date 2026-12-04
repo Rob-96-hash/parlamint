@@ -12,8 +12,10 @@ from qdrant_client import QdrantClient
 
 from parlamint_rag import config
 from parlamint_rag.embed import embed_query, load_model
-from parlamint_rag.index import search
+from parlamint_rag.index import search, speaker_names
+from parlamint_rag.query import SpeakerIndex, detect_filters
 from parlamint_rag.rerank import load_reranker, rerank
+from parlamint_rag.verify import trim_trailing_uncited
 
 NO_ANSWER = config.NO_ANSWER
 
@@ -72,16 +74,32 @@ class RAG:
         self.reranker = load_reranker() if config.RERANK_MODEL else None
         self.qdrant = QdrantClient(url=config.QDRANT_URL)
         self.llm = ollama.Client(host=config.OLLAMA_URL)
+        self.speaker_index = self.load_speaker_index()
 
-    def retrieve(self, question: str, k: int = config.TOP_K,
-                 party: str | None = None, year: int | None = None) -> list:
+    def load_speaker_index(self) -> SpeakerIndex | None:
+        """Speaker names from Qdrant for the self-query filters. Without the speaker index
+        in Qdrant, speaker detection is off (party detection still works)."""
+        try:
+            return SpeakerIndex(speaker_names(self.qdrant))
+        except Exception as error:  # e.g. collection built before the speaker index existed
+            print(f"[rag] speaker detection off ({error.__class__.__name__}); "
+                  "add the index with: python -m parlamint_rag.index --speaker-index")
+            return None
+
+    def detect(self, question: str) -> dict:
+        """Speaker and party named in the question (see query.py)."""
+        return detect_filters(question, self.speaker_index)
+
+    def retrieve(self, question: str, k: int = config.TOP_K, party: str | None = None,
+                 year: int | None = None, speakers: list[str] | None = None) -> list:
         """The k most relevant chunks: vector search, then (if enabled) cross-encoder reranking."""
         query_vector = embed_query(self.embedder, question)
+        filters = {"party": party, "year": year, "speakers": speakers}
         if self.reranker is None:
-            return search(self.qdrant, query_vector, k=k, party=party, year=year)
+            return search(self.qdrant, query_vector, k=k, **filters)
         # Stage 1: fast vector search over all chunks, more candidates than needed
         candidates = search(self.qdrant, query_vector, k=max(k, config.RERANK_CANDIDATES),
-                            party=party, year=year)
+                            **filters)
         # Stage 2: the slower, more accurate cross-encoder re-sorts only these candidates
         return rerank(self.reranker, question, candidates, k)
 
@@ -92,11 +110,16 @@ class RAG:
             return False
         return max(h.score for h in hits) < config.RELEVANCE_THRESHOLD
 
-    def answer(self, question: str, k: int = config.TOP_K,
-               party: str | None = None, year: int | None = None) -> dict:
-        """Retrieve k chunks and generate a cited German answer; also returns sources and stats."""
-        hits = self.retrieve(question, k=k, party=party, year=year)
-        return self.generate(question, hits)
+    def answer(self, question: str, k: int = config.TOP_K, party: str | None = None,
+               year: int | None = None, auto_filters: bool = config.AUTO_FILTERS) -> dict:
+        """Retrieve k chunks and generate a cited German answer; also returns sources, stats
+        and the filters used. With auto_filters, speaker and party come from the question;
+        an explicitly given party wins over the detected one."""
+        detected = self.detect(question) if auto_filters else {"speakers": [], "party": None}
+        filters = {"party": party or detected["party"], "year": year,
+                   "speakers": detected["speakers"]}
+        hits = self.retrieve(question, k=k, **filters)
+        return {**self.generate(question, hits), "filters": filters}
 
     def generate(self, question: str, hits: list) -> dict:
         """Let the LLM answer from the given chunks (separate from retrieve, so the app can
@@ -120,7 +143,10 @@ class RAG:
             # is too small, Ollama silently cuts the prompt.
             options={"temperature": 0.1, "num_ctx": 4096},
         )
-        answer = response.message.content.strip()
+        raw_answer = response.message.content.strip()
+        # Drop uncited closing sentences (summaries, explanations) that often add invented details
+        answer, removed = (trim_trailing_uncited(raw_answer, config.ABSTENTION_MARKER)
+                           if config.TRIM_UNCITED else (raw_answer, []))
         sources = to_sources(hits)
         # Ollama reports durations in nanoseconds
         stats = {
@@ -128,8 +154,9 @@ class RAG:
             "answer_tokens": response.eval_count,
             "seconds": round(response.total_duration / 1e9, 1),
         }
-        return {"question": question, "answer": answer, "sources": sources,
-                "cited": cited_numbers(answer), "stats": stats}
+        return {"question": question, "answer": answer, "raw_answer": raw_answer,
+                "removed": removed, "sources": sources, "cited": cited_numbers(answer),
+                "stats": stats}
 
 
 def main() -> None:
@@ -139,10 +166,16 @@ def main() -> None:
     parser.add_argument("--party", help='e.g. "Grüne", "ÖVP", "SPÖ", "FPÖ", "NEOS", "JETZT"')
     parser.add_argument("--year", type=int, help="2018 to 2022")
     parser.add_argument("--k", type=int, default=config.TOP_K, help="number of chunks to retrieve")
+    parser.add_argument("--no-auto-filters", action="store_true",
+                        help="do not detect speaker and party in the question")
     args = parser.parse_args()
 
-    result = RAG().answer(args.question, k=args.k, party=args.party, year=args.year)
+    result = RAG().answer(args.question, k=args.k, party=args.party, year=args.year,
+                          auto_filters=config.AUTO_FILTERS and not args.no_auto_filters)
+    print(f"\nFilter: {result['filters']}")
     print(f"\n{result['answer']}\n")
+    for sentence in result.get("removed", []):
+        print(f"(removed, no citation: {sentence})")
     print("Quellen:")
     for s in result["sources"]:
         mark = "*" if s["n"] in result["cited"] else " "
