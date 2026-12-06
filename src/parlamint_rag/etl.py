@@ -10,7 +10,6 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-import duckdb
 import pandas as pd
 
 from parlamint_rag import config
@@ -21,7 +20,11 @@ from parlamint_rag import config
 MEMBER_RE = re.compile(r"ParlaMint-AT\.txt/(\d{4})/[^/]+(\.txt|meta-en\.tsv)$")
 
 PARTIES = {"ÖVP", "SPÖ", "FPÖ", "Grüne", "NEOS", "JETZT"}
-COLUMNS = ["speech_id", "date", "year", "speaker", "party", "orientation", "word_count", "text"]
+COLUMNS = [
+    "speech_id", "date", "year", "term", "sitting", "subcorpus",
+    "speaker_id", "speaker", "gender", "birth_year", "role", "is_minister",
+    "party", "party_status", "orientation", "word_count", "text",
+]
 
 
 # --- Extract ----------------------------------------------------------------
@@ -121,19 +124,45 @@ def transform(meta: pd.DataFrame, texts: pd.DataFrame) -> pd.DataFrame:
     df["orientation"] = df["Party_orientation"].replace({"-": pd.NA})
     print(f"[transform] {'speeches without party':<30} {df['party'].isna().sum():>6} rows")
 
+    # Status in the government at the time of the speech. ParlaMint-AT leaves it out
+    # ("-") for most speeches; it stays missing here (see sql/analysis.sql, A5).
+    df["party_status"] = df["Party_status"].replace({"-": pd.NA})
+
+    # Speaker details. Five speakers have no birth year ("-").
+    df["birth_year"] = pd.to_numeric(df["Speaker_birth"].replace({"-": pd.NA})).astype("Int64")
+    df["is_minister"] = df["Speaker_minister"] == "Minister"
+
+    # "Legislative period XXVI" -> "XXVI", "Sitting 7" -> 7
+    df["term"] = df["Term"].str.removeprefix("Legislative period ")
+    df["sitting"] = df["Sitting"].str.removeprefix("Sitting ").astype(int)
+
     df["date"] = pd.to_datetime(df["Date"], format="%Y-%m-%d")
     df["year"] = df["date"].dt.year
-    df = df.rename(columns={"ID": "speech_id", "Speaker_name": "speaker"})
+    df = df.rename(columns={
+        "ID": "speech_id", "Speaker_ID": "speaker_id", "Speaker_name": "speaker",
+        "Speaker_gender": "gender", "Speaker_role": "role", "Subcorpus": "subcorpus",
+    })
     return df[COLUMNS].reset_index(drop=True)
 
 
 def validate(df: pd.DataFrame) -> None:
     """Data-quality checks: fail loudly instead of silently producing bad data."""
     assert df["speech_id"].is_unique, "duplicate speech_id"
-    key_cols = ["speech_id", "date", "year", "speaker", "word_count", "text"]
+    key_cols = ["speech_id", "date", "year", "term", "sitting", "subcorpus",
+                "speaker_id", "speaker", "gender", "role", "word_count", "text"]
     assert df[key_cols].notna().all().all(), "missing values in key columns"
     unknown = set(df["party"].dropna()) - PARTIES
     assert not unknown, f"unexpected party values: {unknown}"
+    # Allowed values of the categorical columns (missing values are checked above)
+    allowed = {
+        "term": {"XXVI", "XXVII"},
+        "gender": {"F", "M"},
+        "role": {"Regular", "Guest"},
+        "party_status": {"Coalition", "Opposition"},
+    }
+    for col, values in allowed.items():
+        unexpected = set(df[col].dropna()) - values
+        assert not unexpected, f"unexpected {col} values: {unexpected}"
     assert df["year"].between(min(config.YEARS), max(config.YEARS)).all(), "year out of range"
     assert not df["text"].str.contains(r"\[\[|\]\]").any(), "comment markers left in text"
     assert (df["word_count"] >= config.MIN_WORDS).all(), "speech below MIN_WORDS"
@@ -146,15 +175,11 @@ def validate(df: pd.DataFrame) -> None:
 # --- Load -------------------------------------------------------------------
 
 def load(df: pd.DataFrame) -> None:
-    """Write speeches.parquet (with text) and a DuckDB table `speeches`
-    (metadata only, no text) for quick SQL checks."""
+    """Write speeches.parquet (one row per speech, with text). The DuckDB tables are
+    built later from the Parquet files by db.py, once the chunks exist too."""
     config.PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     df.to_parquet(config.SPEECHES_PARQUET, index=False)
-
-    with duckdb.connect(str(config.DUCKDB_PATH)) as con:
-        con.register("speeches_df", df)
-        con.execute("CREATE OR REPLACE TABLE speeches AS SELECT * EXCLUDE (text) FROM speeches_df")
-    print(f"[load] {config.SPEECHES_PARQUET.name} and {config.DUCKDB_PATH.name} -> {config.PROCESSED_DIR}")
+    print(f"[load] {config.SPEECHES_PARQUET.name} -> {config.PROCESSED_DIR}")
 
 
 def main() -> None:

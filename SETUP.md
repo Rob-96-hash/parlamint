@@ -21,6 +21,59 @@ pip install -r requirements.txt
 pip install -e . --no-deps
 python -m parlamint_rag.etl       # downloads ~330 MB, writes data/processed/speeches.parquet
 python -m parlamint_rag.chunks    # writes data/processed/chunks.parquet
+python -m parlamint_rag.db        # builds data/processed/parlamint.duckdb from both files
+```
+
+The DuckDB database holds four related tables (`speakers`, `speeches`, `speech_texts`,
+`chunks`) with primary and foreign keys:
+
+```mermaid
+erDiagram
+    speakers ||--o{ speeches : "gives"
+    speeches ||--|| speech_texts : "has"
+    speeches ||--|{ chunks : "is split into"
+
+    speakers {
+        VARCHAR speaker_id PK
+        VARCHAR name "most recent name"
+        VARCHAR gender
+        INTEGER birth_year
+    }
+    speeches {
+        VARCHAR speech_id PK
+        VARCHAR speaker_id FK
+        DATE date
+        INTEGER year
+        VARCHAR term
+        INTEGER sitting
+        VARCHAR subcorpus
+        VARCHAR speaker_name "name on that day"
+        VARCHAR role
+        BOOLEAN is_minister
+        VARCHAR party "at the time of the speech"
+        VARCHAR party_status
+        VARCHAR orientation
+        INTEGER word_count
+    }
+    speech_texts {
+        VARCHAR speech_id PK, FK
+        VARCHAR text
+    }
+    chunks {
+        VARCHAR chunk_id PK
+        VARCHAR speech_id FK
+        INTEGER chunk_index
+        INTEGER n_chunks
+        INTEGER word_count
+        VARCHAR text
+    }
+```
+
+Data-quality checks and analyses in SQL are in [sql/](sql/):
+
+```bash
+python -m parlamint_rag.sql_report checks              # 0 rows per check = PASS
+python -m parlamint_rag.sql_report analysis --only A1  # a single query
 ```
 
 ## 2. Embeddings
@@ -94,8 +147,10 @@ The questions are in [eval/questions.jsonl](eval/questions.jsonl), and all resul
 ```
 src/parlamint_rag/
   config.py     paths, model names, thresholds (environment variables for Docker)
-  etl.py        download, extract, clean, validate, store (Parquet + DuckDB)
+  etl.py        download, extract, clean, validate, store as Parquet
   chunks.py     overlapping word windows with speech metadata
+  db.py         DuckDB data model with keys, built from the Parquet files
+  sql_report.py runs the SQL checks and analyses in sql/
   embed.py      E5 embeddings with "query: " / "passage: " prefixes
   index.py      Qdrant collection, payload indexes, filtered search, sanity checks
   rerank.py     cross-encoder second stage
@@ -103,6 +158,7 @@ src/parlamint_rag/
   verify.py     citation and number checks
   evaluate.py   Recall@k, MRR, answer metrics, relevance gate simulation
   plots.py      README figures from the result files
+sql/checks.sql, sql/analysis.sql       data-quality checks and analyses
 app/streamlit_app.py                   user interface
 eval/questions.jsonl, eval/results/    evaluation set and all result files
 notebooks/colab_runner.ipynb           GPU runner for the embeddings

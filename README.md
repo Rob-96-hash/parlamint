@@ -61,7 +61,16 @@ kept them, with the party stored as missing. The cleaned data set contains 17,27
 - the dates lie in the expected range
 - no interjection markers are left
 
-The speeches are stored as Parquet. A DuckDB table holds the metadata for quick SQL queries.
+The speeches are stored as Parquet. `db.py` loads them, together with the chunks, into a small
+DuckDB database with four related tables: speakers, speeches, speech texts and chunks. Primary
+and foreign keys reject duplicate ids and orphan rows. Further checks in SQL
+(`sql/checks.sql`) test rules that keys cannot express, for example that every speech is split
+into chunks without gaps. They also revealed three problems in the source metadata. The
+coalition or opposition status is missing for 71 % of the speeches. One speaker appears under
+two names after a name change. And one member of parliament is labelled as Green for a year
+in which the Greens were not in parliament. I documented these cases instead of changing the
+source data. `sql/analysis.sql` contains first analyses of the corpus, such as each party's
+share of speaking time.
 
 Several of these steps are lessons from reviewing my own assignment code before reusing the
 corpus:
